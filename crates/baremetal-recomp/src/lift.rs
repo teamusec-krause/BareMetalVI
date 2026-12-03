@@ -102,6 +102,9 @@ pub fn lift_part(ctx: &Ctx, funcs: &[FuncIn]) -> Unit {
         let _ = writeln!(u.c, "void {n}(Cpu *c);");
     }
     u.c.push_str(&body);
+    if crate::noalias() {
+        u.c = crate::noalias::rewrite(&u.c);
+    }
     u
 }
 
@@ -192,6 +195,9 @@ pub fn lift_unit(ctx: &Ctx, funcs: &[FuncIn]) -> Unit {
     // The table (and `IMG`) are the same text a split build puts in table.c.
     let table = table_unit(ctx.image_base, &starts, &pads);
     u.c.push_str(table.split_once("#include \"rt.h\"\n").map_or("", |t| t.1));
+    if crate::noalias() {
+        u.c = crate::noalias::rewrite(&u.c);
+    }
     u
 }
 

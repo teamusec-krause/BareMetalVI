@@ -86,6 +86,13 @@ build_tools() {
   esac
   # BAREMETAL_LIFT_NEON_HELPERS (#894, #912): bit-exact NEON fast paths for the hottest vector helpers (rt_vec.h); on by default, 0 disables.
   if [[ ${BAREMETAL_LIFT_NEON_HELPERS:-1} != 0 ]]; then defs+=(-DRT_NEON_HELPERS); fi
+  # BAREMETAL_LIFT_NOALIAS (#983): the recompiler marks each function's Cpu as noalias; -DRT_NOALIAS makes the ordered
+  # accesses asm, and clang needs a higher limit to see that no use of the Cpu pointer captures it.
+  case ${BAREMETAL_LIFT_NOALIAS:-0} in
+    0) ;;
+    1) defs+=(-DRT_NOALIAS -mllvm -capture-tracking-max-uses-to-explore=100000) ;;
+    *) echo "BAREMETAL_LIFT_NOALIAS must be 0 or 1" >&2; exit 2 ;;
+  esac
   CFLAGS=(-arch arm64 -O2 -ffp-contract=off "-mcpu=$cpu" -mllvm -disable-machine-sink -mllvm -enable-misched=false "${defs[@]}" -Wno-unused -w)
   compiler_key=$({
     clang --version || exit

@@ -47,6 +47,8 @@ super::switches! {
         "1/on uses signature-matched native code. check traps on host/guest mismatches (#745, expires 2026-12-16)";
     LIFT_NEON_HELPERS: Bool = "on", App, KillSwitch, UnlessZero,
         "Lift input: bit-exact NEON fast paths for hot vector helpers; 0 uses scalar (#894, #912, expires 7 days after merge)";
+    LIFT_NOALIAS: Bool = "off", App, Experimental, Number,
+        "Lift input: 1 tells clang that lifted functions' Cpu is not guest memory (#983, expires 2026-12-31)";
     LIFT_ORDER_FILE: String = "unset", App, Experimental, Value,
         "Set the arm64 linker symbol order file and retune hot units (#745, expires 2026-12-16)";
     LIFT_PGO: String = "unset", App, Experimental, Value,

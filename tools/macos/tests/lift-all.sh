@@ -179,6 +179,19 @@ if BAREMETAL_LIFT_WRITE_SPILL=yes run_lift; then echo "unexpected: a bad BAREMET
 BAREMETAL_LIFT_WRITE_SPILL=0 run_lift
 cmp -s "$tmp/default.compiler" "$lift/.compiler"
 
+# BAREMETAL_LIFT_NOALIAS: its own flags and compiler key, also with the host library option; a bad value is refused.
+rm -f "$tmp/clang.log"
+BAREMETAL_LIFT_NOALIAS=1 run_lift
+grep -F -- '-DRT_NOALIAS' "$tmp/clang.log" >/dev/null
+refute cmp -s "$tmp/default.compiler" "$lift/.compiler"
+if BAREMETAL_LIFT_NOALIAS=yes run_lift; then echo "unexpected: a bad BAREMETAL_LIFT_NOALIAS was accepted" >&2; exit 1; fi
+rm -f "$tmp/recomp.log" "$tmp/clang.log"
+BAREMETAL_LIFT_NOALIAS=1 BAREMETAL_LIFT_HOST_LIB=check run_lift
+grep -F -- "--host-lib check" "$tmp/recomp.log" >/dev/null
+grep -F -- '-DRT_NOALIAS' "$tmp/clang.log" >/dev/null
+BAREMETAL_LIFT_NOALIAS=0 run_lift
+cmp -s "$tmp/default.compiler" "$lift/.compiler"
+
 # Store mode (#816): the lift is keyed by its inputs, not by the checkout or lift path.
 store="$tmp/lift store"
 links="$tmp/links"

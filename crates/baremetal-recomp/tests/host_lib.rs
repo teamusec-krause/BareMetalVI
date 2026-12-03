@@ -34,6 +34,7 @@ X N void hl_spin_unlock(u32 *p) { __asm__ volatile(".byte 0xc7,0x01,0x00,0x00,0x
 X N u32 hl_atomic_inc(u32 *p) { __asm__ volatile(".byte 0xb8,0x01,0x00,0x00,0x00,0xf0,0x0f,0xc1,0x01,0xff,0xc0,0xc3"); }
 X N u32 hl_atomic_dec(u32 *p) { __asm__ volatile(".byte 0xb8,0xff,0xff,0xff,0xff,0xf0,0x0f,0xc1,0x01,0xff,0xc8,0xc3"); }
 X u64 hl_decoy(u64 x) { return x * 5 + 7; }
+X u64 hl_user(const char *s, char *d, u64 k) { return hl_strlen(s) * k + (hl_memcpy(d, s, 4) == d) + (u64)hl_strcmp(s, d) + k; }
 int DllMain(void *h, u32 r, void *x) { (void)h; (void)r; (void)x; return 1; }
 "#;
 
@@ -80,6 +81,9 @@ int main(int argc, char **argv) {
   u32 lock = 0, cnt = 10;
   rt_call_win64(sym(e, "hl_spin_lock"), (u64)&lock, 0, 0, 0, 0, 0, 0, 0); u32 held = lock;
   rt_call_win64(sym(e, "hl_spin_unlock"), (u64)&lock, 0, 0, 0, 0, 0, 0, 0);
+  /* A lifted function that calls routines, with values live across the calls. */
+  char ub[8] = { 0 };
+  printf("u=%llu,%s ", (unsigned long long)rt_call_win64(sym(e, "hl_user"), (u64)"wxyz", (u64)ub, 11, 0, 0, 0, 0, 0), ub);
   printf("lk=%u,%u inc=%llu dec=%llu d=%llu\n", held, lock,
     (unsigned long long)rt_call_win64(sym(e, "hl_atomic_inc"), (u64)&cnt, 0, 0, 0, 0, 0, 0, 0),
     (unsigned long long)rt_call_win64(sym(e, "hl_atomic_dec"), (u64)&cnt, 0, 0, 0, 0, 0, 0, 0),
@@ -122,12 +126,17 @@ fn host_lib_matches_executes_and_checks_routines() {
     }
     std::fs::write(dir.join("image.bin"), flat).unwrap();
     std::fs::write(dir.join("exports.txt"), by_name.iter().map(|(n, r)| format!("{n} {r:#x}\n")).collect::<String>()).unwrap();
-    let build_run = |tag: &str, src: &str| {
-        let (uc, bin) = (dir.join(format!("u_{tag}.c")), dir.join(format!("r_{tag}")));
-        std::fs::write(&uc, src).unwrap();
-        run(Command::new("clang").args(["-arch", "arm64", "-O2", "-ffp-contract=off", "-DRT_TSO", "-Wno-unused", "-I"])
-            .arg(&dir).arg(&uc).arg(dir.join("rt_host.c")).arg(dir.join("driver.c")).args(["-o"]).arg(&bin));
+    // `env_cflags`: a lift option that needs clang flags of its own (BAREMETAL_LIFT_NOALIAS, -DRT_NOALIAS) builds as it does.
+    let build_units = |tag: &str, inc: &std::path::Path, units: &[std::path::PathBuf]| {
+        let bin = dir.join(format!("r_{tag}"));
+        run(Command::new("clang").args(["-arch", "arm64", "-O2", "-ffp-contract=off", "-DRT_TSO", "-Wno-unused"]).args(env_cflags())
+            .arg("-I").arg(inc).args(units).arg(dir.join("rt_host.c")).arg(dir.join("driver.c")).args(["-o"]).arg(&bin));
         Command::new(&bin).arg(dir.join("image.bin")).arg(dir.join("exports.txt")).output().unwrap()
+    };
+    let build_run = |tag: &str, src: &str| {
+        let uc = dir.join(format!("u_{tag}.c"));
+        std::fs::write(&uc, src).unwrap();
+        build_units(tag, &dir, &[uc])
     };
     let (off, on, chk) = (
         lift_image_with_host_lib(&img, HostLibMode::Off).unwrap(),
@@ -138,6 +147,18 @@ fn host_lib_matches_executes_and_checks_routines() {
     assert!(o_off.status.success() && o_on.status.success() && o_chk.status.success());
     assert_eq!(o_on.stdout, o_off.stdout, "On diverged from Off");
     assert_eq!(o_chk.stdout, o_off.stdout, "Check diverged from Off");
+    // A split build (`host_lib::lift_part`) of each mode gives the same output.
+    for (tag, mode) in [("split_on", HostLibMode::On), ("split_chk", HostLibMode::Check)] {
+        let d = dir.join(tag);
+        baremetal_recomp::lift_image_split_with_host_lib(&img, &d, 4, &[], mode).unwrap();
+        let mut units: Vec<_> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().path())
+            .filter(|p| { let n = p.file_name().unwrap().to_string_lossy(); n == "table.c" || n.starts_with("tu_") }).collect();
+        units.sort();
+        assert!(units.iter().any(|u| std::fs::read_to_string(u).unwrap().contains("host_lib")), "{tag}: no unit has a routine");
+        let o = build_units(tag, &d, &units);
+        assert!(o.status.success(), "{tag}: {}", String::from_utf8_lossy(&o.stderr));
+        assert_eq!(o.stdout, o_off.stdout, "{tag} diverged from Off");
+    }
     // Deliberate mismatch must trap in Check mode.
     let rva = by_name["hl_strlen"];
     let bad = chk.c

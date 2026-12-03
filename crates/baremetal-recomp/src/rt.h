@@ -38,10 +38,24 @@ extern u8 *IMG;      /* host address of RVA 0 */
 
 /* ---- Host runtime (rt_host.c) ---- */
 typedef void (*RtFn)(Cpu *);
+/* -DRT_NOALIAS (BAREMETAL_LIFT_NOALIAS=1, #983): the `Cpu` parameter of lifted functions (src/noalias.rs). Not in
+ * librt, which reaches a Cpu by other pointers as well (rt_cur, rt_run).
+ * noescape is a promise clang cannot check through rt_dispatch: nothing in the host keeps a pointer to a Cpu after the
+ * guest call that owns it returns. rt_cur, rt_run and RtFrame hold one only during the call; host code that caches one
+ * for longer breaks the lift silently. */
+#if defined(RT_NOALIAS) && !defined(RT_HOST_C)
+#define RT_CPU_IN Cpu *__attribute__((noescape))
+#define RT_CPU_NA Cpu *__restrict __attribute__((noescape))
+#define RT_NOALIAS_FN __attribute__((noinline))
+#else
+#define RT_CPU_IN Cpu *
+#define RT_CPU_NA Cpu *
+#define RT_NOALIAS_FN
+#endif
 /* rt_dispatch resolves a guest address to lifted code (hash over the generated rt_table), to an import
  * thunk (an IAT slot value from rt_import_bind), or to rt_unresolved, which logs the address and hands it
  * to the pluggable fallback (interpreter, JIT helper) or aborts. */
-void rt_dispatch(Cpu *c, u64 target);
+void rt_dispatch(RT_CPU_IN c, u64 target);
 void rt_unresolved(Cpu *c, u64 target);
 void rt_trap(const char *why);
 typedef void (*RtFallback)(Cpu *c, u64 target);
@@ -138,6 +152,23 @@ static inline void stg(u8 *p, double v) { memcpy(p, &v, 8); }
  *   -DRT_TSO_ALL: every access, stack included (to measure what the thread-local test saves).
  * Misaligned accesses cannot be LDAR/STLR (alignment fault); they take a plain access plus a barrier. */
 #if defined(RT_TSO) || defined(RT_TSO_ALL)
+#if defined(RT_NOALIAS) && defined(__aarch64__)
+/* -DRT_NOALIAS (BAREMETAL_LIFT_NOALIAS=1, #983): the same instructions as the atomics below, as asm. clang lets an
+ * ordered atomic touch all memory, the noalias Cpu included; asm with a "memory" clobber touches all memory but that.
+ * The clobber must stay: it keeps the plain accesses (the guest stack) on their side of the ordered one. */
+#define RT_ORD(T, N, BITS, W, SFX) \
+  static inline T o_ld##BITS(const u8 *p) { \
+    if (__builtin_expect(((uintptr_t)p & (N - 1)) == 0, 1)) { u64 v; __asm__ volatile("ldapr" SFX " %" W "0, [%1]" : "=r"(v) : "r"(p) : "memory"); return (T)v; } \
+    T v; memcpy(&v, p, N); __asm__ volatile("dmb ishld" ::: "memory"); return v; } \
+  static inline void o_st##BITS(u8 *p, u64 v) { \
+    if (__builtin_expect(((uintptr_t)p & (N - 1)) == 0, 1)) { __asm__ volatile("stlr" SFX " %" W "1, [%0]" :: "r"(p), "r"(v) : "memory"); return; } \
+    T t = (T)v; __asm__ volatile("dmb ish" ::: "memory"); memcpy(p, &t, N); }
+RT_ORD(u16, 2, 16, "w", "h") RT_ORD(u32, 4, 32, "w", "") RT_ORD(u64, 8, 64, "x", "")
+static inline u8 o_ld8(const u8 *p) { u64 v; __asm__ volatile("ldaprb %w0, [%1]" : "=r"(v) : "r"(p) : "memory"); return (u8)v; }
+static inline void o_st8(u8 *p, u64 v) { __asm__ volatile("stlrb %w1, [%0]" :: "r"(p), "r"(v) : "memory"); }
+static inline X128 o_ld128(const u8 *p) { X128 v = ld128(p); __asm__ volatile("dmb ishld" ::: "memory"); return v; }
+static inline void o_st128(u8 *p, X128 v) { __asm__ volatile("dmb ish" ::: "memory"); st128(p, v); }
+#else
 #define RT_ORD(T, N, BITS) \
   static inline T o_ld##BITS(const u8 *p) { \
     if (__builtin_expect(((uintptr_t)p & (N - 1)) == 0, 1)) return __atomic_load_n((const T *)p, __ATOMIC_ACQUIRE); \
@@ -152,6 +183,7 @@ static inline void o_st8(u8 *p, u64 v) { __atomic_store_n(p, (u8)v, __ATOMIC_REL
 /* 128-bit accesses have no LDAR/STLR: a barrier around the plain access. */
 static inline X128 o_ld128(const u8 *p) { X128 v = ld128(p); __atomic_thread_fence(__ATOMIC_ACQUIRE); return v; }
 static inline void o_st128(u8 *p, X128 v) { __atomic_thread_fence(__ATOMIC_RELEASE); st128(p, v); }
+#endif
 static inline float o_ldf(const u8 *p) { u32 v = o_ld32(p); float f; memcpy(&f, &v, 4); return f; }
 static inline double o_ldg(const u8 *p) { u64 v = o_ld64(p); double f; memcpy(&f, &v, 8); return f; }
 static inline void o_stf(u8 *p, float f) { u32 v; memcpy(&v, &f, 4); o_st32(p, v); }

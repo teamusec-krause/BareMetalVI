@@ -5,6 +5,7 @@ pub mod discover;
 pub mod host_lib;
 pub mod image;
 pub mod lift;
+pub mod noalias;
 pub mod saved_regs;
 pub mod tso_relaxed;
 pub mod write_spill;
@@ -363,6 +364,12 @@ pub fn write_spill() -> write_spill::Mode {
         Ok("check") => write_spill::Mode::Check,
         _ => write_spill::Mode::Full,
     }
+}
+
+/// BAREMETAL_LIFT_NOALIAS (#983, [`noalias`]): 1 lifts with a noalias `Cpu`. Read by the lifter; `lift-all.sh` adds the
+/// clang flags it needs (`-DRT_NOALIAS`).
+pub fn noalias() -> bool {
+    std::env::var("BAREMETAL_LIFT_NOALIAS").as_deref() == Ok("1")
 }
 
 /// [`saved_regs::reads_saved`] over the code of `img`, remembered per callee (the lifting threads share it).

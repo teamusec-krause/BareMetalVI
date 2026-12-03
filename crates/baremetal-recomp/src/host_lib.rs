@@ -123,7 +123,10 @@ fn rewrite_unit(u: &mut Unit, base: u64, matched: &[(u32, Match)], mode: HostLib
         if keep_static && !u.lifted.contains(&(base + rva as u64)) { continue; }
         let sfx = m.sig.routine.c_suffix();
         if keep_static {
-            u.c = u.c.replacen(&format!("void f_{rva:x}(Cpu *c) {{"), &format!("static void fl_{rva:x}(Cpu *c) {{"), 1);
+            // BAREMETAL_LIFT_NOALIAS (#983) has rewritten the head (noalias.rs). The body is now only the reference
+            // of check mode, run on a copy of the `Cpu` by a pointer of type `RtFn`: it keeps the plain pointer.
+            let fl = format!("static void fl_{rva:x}(Cpu *c) {{");
+            u.c = u.c.replacen(&format!("RT_NOALIAS_FN void f_{rva:x}(RT_CPU_NA c) {{"), &fl, 1).replacen(&format!("void f_{rva:x}(Cpu *c) {{"), &fl, 1);
         }
         match mode {
             HostLibMode::On if keep_static => { let _ = writeln!(u.c, "/* host_lib: {} */\nvoid f_{rva:x}(Cpu *c) {{ (void)fl_{rva:x}; rt_host_{sfx}(c); }}", m.sig.name); }
@@ -186,6 +189,20 @@ mod tests {
             }
             raw[0] ^= 0xff;
             assert!(!matches_bytes(&raw, s), "{}", s.name);
+        }
+    }
+
+    /// BAREMETAL_LIFT_NOALIAS (#983) has rewritten the unit before the routines are renamed. The lifted body of a
+    /// routine is then a reference the checker runs on a copy of the `Cpu`: it gets the plain pointer back.
+    #[test]
+    fn a_noalias_routine_is_renamed_and_keeps_the_plain_pointer() {
+        let m = Match { rva: 0x1000, sig: &SIGNATURES[0] };
+        let plain = "void f_1000(Cpu *c);\nvoid f_1000(Cpu *c) { FUNC_PROLOGUE();\nreturn; }\n";
+        for mode in [HostLibMode::On, HostLibMode::Check] {
+            let unit = |c: String| { let mut u = Unit { c, lifted: vec![0x1000], failed: vec![] }; rewrite_unit(&mut u, 0, &[(0x1000, m)], mode, true); u.c };
+            let (p, n) = (unit(plain.to_string()), unit(crate::noalias::rewrite(plain)));
+            assert!(p.contains("\nstatic void fl_1000(Cpu *c) { FUNC_PROLOGUE();") && p.matches("void f_1000(Cpu *c) {").count() == 1, "{p}");
+            assert_eq!(n, p.replacen("void f_1000(Cpu *c);", "void f_1000(RT_CPU_IN c);", 1));
         }
     }
 }

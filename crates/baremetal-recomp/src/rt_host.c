@@ -1,6 +1,7 @@
 /* Runtime for lifted code: dispatch, imports, callbacks, CPUID. See docs/recompiler.md ("Runtime").
  * Prototype host and the real one share this file; the pluggable parts are rt_set_fallback (unresolved
  * targets) and the imports the host binds. */
+#define RT_HOST_C
 #include "rt.h"
 #include <pthread.h>
 #include <sys/mman.h>
